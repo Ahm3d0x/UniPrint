@@ -67,7 +67,7 @@ export function PrintersView({
 }: PrintersViewProps) {
   const { toast } = useFeedback();
 
-  const [host, setHost] = useState('192.168.1.55');
+  const [host, setHost] = useState('');
   const [port, setPort] = useState('631');
   const [protocol, setProtocol] = useState<PrinterProtocol>('ipp');
   const [label, setLabel] = useState('');
@@ -362,13 +362,14 @@ export function PrintersView({
               <input
                 type="text"
                 dir="ltr"
+                placeholder="192.168.1.55"
                 value={host}
                 onChange={(e) => {
                   setHost(e.target.value);
                   setHostError(null);
                   setHandshake(null);
                 }}
-                className="num-tabular min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 font-mono text-sm text-slate-900 focus:border-sky-600 focus:outline-none dark:border-slate-700 dark:bg-[#0D1117] dark:text-slate-100"
+                className="num-tabular min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 font-mono text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:outline-none dark:border-slate-700 dark:bg-[#0D1117] dark:text-slate-100"
               />
             </label>
 

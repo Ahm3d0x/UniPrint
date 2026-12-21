@@ -46,6 +46,7 @@ interface PrintStudioViewProps {
   activeDocument: PrintDocument;
   batchItemCount: number;
   onEditDocuments: () => void;
+  onGoToPrinters: () => void;
   printers: PrinterDevice[];
   selectedPrinter: PrinterDevice | null;
   onSelectPrinter: (printerId: string) => void;
@@ -65,6 +66,7 @@ export function PrintStudioView({
   activeDocument,
   batchItemCount,
   onEditDocuments,
+  onGoToPrinters,
   printers,
   selectedPrinter,
   onSelectPrinter,
@@ -225,10 +227,11 @@ export function PrintStudioView({
 
   const activeTabMeta = tabItems.find((item) => item.id === activePopover);
 
-  const statusDotClass =
-    selectedPrinter?.status === 'ready'
+  const statusDotClass = !selectedPrinter
+    ? 'bg-slate-400'
+    : selectedPrinter.status === 'ready'
       ? 'bg-emerald-500'
-      : selectedPrinter?.status === 'low_ink'
+      : selectedPrinter.status === 'low_ink'
         ? 'bg-amber-500'
         : 'bg-rose-500';
 
@@ -282,59 +285,78 @@ export function PrintStudioView({
 
       {/* Main No-Scroll Live Preview Stage */}
       <div className="relative flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden bg-[#EDF1F6] px-3 py-2.5 sm:px-6 sm:py-4 dark:bg-[#0D1117]">
-        {/* Top subtle preview info line */}
-        <div className="mb-2 flex w-full max-w-5xl shrink-0 items-center justify-between gap-2 text-[11px] text-slate-500 sm:text-xs dark:text-slate-400">
-          <span
-            dir={firstPageOfSheet?.sourceType === 'blank_page' ? undefined : 'ltr'}
-            className="min-w-0 truncate font-medium text-slate-700 dark:text-slate-200"
-          >
-            {currentOriginLabel}
-          </span>
-          <span dir="ltr" className="num-tabular shrink-0 font-mono font-semibold text-sky-700 dark:text-sky-300">
-            {streamLabel}
-          </span>
-        </div>
+        {batchItemCount === 0 ? (
+          <div className="flex flex-col items-center justify-center gap-3 text-center">
+            <FolderOpen className="h-9 w-9 text-slate-400 dark:text-slate-500" />
+            <p className="text-sm font-medium text-slate-600 dark:text-slate-300">
+              {t.batchEmpty}
+            </p>
+            <button
+              type="button"
+              onClick={onEditDocuments}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-sky-600 px-4 text-xs font-semibold text-white hover:bg-sky-500 dark:bg-sky-500 dark:text-slate-950"
+            >
+              <FolderOpen className="h-3.5 w-3.5" />
+              {t.navDocuments}
+            </button>
+          </div>
+        ) : (
+          <>
+            {/* Top subtle preview info line */}
+            <div className="mb-2 flex w-full max-w-5xl shrink-0 items-center justify-between gap-2 text-[11px] text-slate-500 sm:text-xs dark:text-slate-400">
+              <span
+                dir={firstPageOfSheet?.sourceType === 'blank_page' ? undefined : 'ltr'}
+                className="min-w-0 truncate font-medium text-slate-700 dark:text-slate-200"
+              >
+                {currentOriginLabel}
+              </span>
+              <span dir="ltr" className="num-tabular shrink-0 font-mono font-semibold text-sky-700 dark:text-sky-300">
+                {streamLabel}
+              </span>
+            </div>
 
-        {/* Centered Canvas Sheet */}
-        <div className="flex min-h-0 w-full flex-1 items-center justify-center overflow-hidden">
-          <LivePreviewCanvas
-            document={activeDocument}
-            settings={settings}
-            selectedPages={effectivePages}
-            sheetIndex={clampedSheetIdx}
-          />
-        </div>
+            {/* Centered Canvas Sheet */}
+            <div className="flex min-h-0 w-full flex-1 items-center justify-center overflow-hidden">
+              <LivePreviewCanvas
+                document={activeDocument}
+                settings={settings}
+                selectedPages={effectivePages}
+                sheetIndex={clampedSheetIdx}
+              />
+            </div>
 
-        {/* Compact Sheet Stepper */}
-        <div className="mt-2.5 flex shrink-0 items-center gap-2 rounded-full border border-slate-200/90 bg-white/90 px-2 py-1 shadow-sm backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/90">
-          <button
-            type="button"
-            disabled={clampedSheetIdx === 0}
-            onClick={() => setSheetIndex((i) => Math.max(0, i - 1))}
-            aria-label={t.prevSheet}
-            data-testid="prev-sheet-btn"
-            className="flex h-7 w-7 items-center justify-center rounded-full text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-35 dark:text-slate-200 dark:hover:bg-slate-800"
-          >
-            <ChevronRight className="h-4 w-4 ltr:rotate-180" />
-          </button>
-          <span
-            dir="ltr"
-            data-testid="sheet-counter"
-            className="num-tabular min-w-[48px] text-center font-mono text-xs font-semibold text-slate-800 dark:text-slate-100"
-          >
-            {clampedSheetIdx + 1} / {sheetsPerCopy}
-          </span>
-          <button
-            type="button"
-            disabled={clampedSheetIdx >= sheetsPerCopy - 1}
-            onClick={() => setSheetIndex((i) => Math.min(sheetsPerCopy - 1, i + 1))}
-            aria-label={t.nextSheet}
-            data-testid="next-sheet-btn"
-            className="flex h-7 w-7 items-center justify-center rounded-full text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-35 dark:text-slate-200 dark:hover:bg-slate-800"
-          >
-            <ChevronLeft className="h-4 w-4 ltr:rotate-180" />
-          </button>
-        </div>
+            {/* Compact Sheet Stepper */}
+            <div className="mt-2.5 flex shrink-0 items-center gap-2 rounded-full border border-slate-200/90 bg-white/90 px-2 py-1 shadow-sm backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/90">
+              <button
+                type="button"
+                disabled={clampedSheetIdx === 0}
+                onClick={() => setSheetIndex((i) => Math.max(0, i - 1))}
+                aria-label={t.prevSheet}
+                data-testid="prev-sheet-btn"
+                className="flex h-7 w-7 items-center justify-center rounded-full text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-35 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                <ChevronRight className="h-4 w-4 ltr:rotate-180" />
+              </button>
+              <span
+                dir="ltr"
+                data-testid="sheet-counter"
+                className="num-tabular min-w-[48px] text-center font-mono text-xs font-semibold text-slate-800 dark:text-slate-100"
+              >
+                {clampedSheetIdx + 1} / {sheetsPerCopy}
+              </span>
+              <button
+                type="button"
+                disabled={clampedSheetIdx >= sheetsPerCopy - 1}
+                onClick={() => setSheetIndex((i) => Math.min(sheetsPerCopy - 1, i + 1))}
+                aria-label={t.nextSheet}
+                data-testid="next-sheet-btn"
+                className="flex h-7 w-7 items-center justify-center rounded-full text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-35 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                <ChevronLeft className="h-4 w-4 ltr:rotate-180" />
+              </button>
+            </div>
+          </>
+        )}
 
         {/* Floating Control Window (Popover) */}
         {activePopover && activeTabMeta && (
@@ -370,63 +392,82 @@ export function PrintStudioView({
               <div className="space-y-3.5 overflow-y-auto p-4">
                 {activePopover === 'printer' && (
                   <>
-                    <div>
-                      <div className="flex items-center justify-between gap-2">
-                        <label
-                          htmlFor="target-printer-select"
-                          className="text-xs font-medium text-slate-700 dark:text-slate-300"
+                    {printers.length === 0 ? (
+                      <div className="flex flex-col items-center gap-3 py-4 text-center">
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          {t.noPrinters}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActivePopover(null);
+                            onGoToPrinters();
+                          }}
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-sky-600 px-4 text-xs font-semibold text-white hover:bg-sky-500 dark:bg-sky-500 dark:text-slate-950"
                         >
-                          {t.targetPrinter}
-                        </label>
-                        {selectedPrinter && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setActivePopover(null);
-                              onOpenDriverSettings(selectedPrinter);
-                            }}
-                            className="inline-flex items-center gap-1 text-xs font-medium text-sky-700 hover:text-sky-600 dark:text-sky-400 dark:hover:text-sky-300"
+                          <Printer className="h-3.5 w-3.5" />
+                          {t.navPrinters}
+                        </button>
+                      </div>
+                    ) : (
+                      <div>
+                        <div className="flex items-center justify-between gap-2">
+                          <label
+                            htmlFor="target-printer-select"
+                            className="text-xs font-medium text-slate-700 dark:text-slate-300"
                           >
-                            <SlidersHorizontal className="h-3.5 w-3.5" />
-                            {t.driverSettings}
-                          </button>
+                            {t.targetPrinter}
+                          </label>
+                          {selectedPrinter && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActivePopover(null);
+                                onOpenDriverSettings(selectedPrinter);
+                              }}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-sky-700 hover:text-sky-600 dark:text-sky-400 dark:hover:text-sky-300"
+                            >
+                              <SlidersHorizontal className="h-3.5 w-3.5" />
+                              {t.driverSettings}
+                            </button>
+                          )}
+                        </div>
+                        <select
+                          id="target-printer-select"
+                          value={selectedPrinter?.id || ''}
+                          onChange={(e) => onSelectPrinter(e.target.value)}
+                          dir="ltr"
+                          className="mt-2 min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-sky-600 focus:outline-none dark:border-slate-700 dark:bg-[#0D1117] dark:text-slate-100"
+                        >
+                          {printers.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.isStarred ? '★ ' : ''}
+                              {p.name}
+                            </option>
+                          ))}
+                        </select>
+                        {selectedPrinter && (
+                          <p className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                            <span dir="ltr" className="font-mono">
+                              {t.protocolLabels[activeProtocol]} · {t.pdlLabels[activePdl]}
+                            </span>
+                            <span>({selectedPrinter.overridePdl ? t.manualOverrideTag : t.autoTag})</span>
+                            <span aria-hidden="true">·</span>
+                            <span
+                              className={
+                                selectedPrinter.status === 'ready'
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : selectedPrinter.status === 'low_ink'
+                                    ? 'text-amber-700 dark:text-amber-400'
+                                    : 'text-rose-700 dark:text-rose-400'
+                              }
+                            >
+                              {t.statusLabels[selectedPrinter.status]}
+                            </span>
+                          </p>
                         )}
                       </div>
-                      <select
-                        id="target-printer-select"
-                        value={selectedPrinter?.id || ''}
-                        onChange={(e) => onSelectPrinter(e.target.value)}
-                        dir="ltr"
-                        className="mt-2 min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-sky-600 focus:outline-none dark:border-slate-700 dark:bg-[#0D1117] dark:text-slate-100"
-                      >
-                        {printers.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.isStarred ? '★ ' : ''}
-                            {p.name}
-                          </option>
-                        ))}
-                      </select>
-                      {selectedPrinter && (
-                        <p className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-                          <span dir="ltr" className="font-mono">
-                            {t.protocolLabels[activeProtocol]} · {t.pdlLabels[activePdl]}
-                          </span>
-                          <span>({selectedPrinter.overridePdl ? t.manualOverrideTag : t.autoTag})</span>
-                          <span aria-hidden="true">·</span>
-                          <span
-                            className={
-                              selectedPrinter.status === 'ready'
-                                ? 'text-emerald-700 dark:text-emerald-400'
-                                : selectedPrinter.status === 'low_ink'
-                                  ? 'text-amber-700 dark:text-amber-400'
-                                  : 'text-rose-700 dark:text-rose-400'
-                            }
-                          >
-                            {t.statusLabels[selectedPrinter.status]}
-                          </span>
-                        </p>
-                      )}
-                    </div>
+                    )}
                   </>
                 )}
 
@@ -920,21 +961,27 @@ export function PrintStudioView({
 
                 {activePopover === 'presets' && (
                   <>
-                    <div className="flex flex-wrap gap-2">
-                      {presets.map((preset) => (
-                        <button
-                          key={preset.id}
-                          type="button"
-                          onClick={() => {
-                            onApplyPreset(preset);
-                            setActivePopover(null);
-                          }}
-                          className="min-h-[38px] rounded-xl border border-slate-200 bg-[#EDF1F6]/70 px-3.5 text-xs font-medium text-slate-700 transition-colors hover:border-sky-500/60 hover:bg-sky-50 hover:text-sky-700 dark:border-slate-800 dark:bg-[#0D1117] dark:text-slate-300 dark:hover:text-sky-200"
-                        >
-                          {presetLabel(preset)}
-                        </button>
-                      ))}
-                    </div>
+                    {presets.length === 0 ? (
+                      <p className="py-2 text-center text-xs text-slate-500 dark:text-slate-400">
+                        {t.noPresetsYet}
+                      </p>
+                    ) : (
+                      <div className="flex flex-wrap gap-2">
+                        {presets.map((preset) => (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => {
+                              onApplyPreset(preset);
+                              setActivePopover(null);
+                            }}
+                            className="min-h-[38px] rounded-xl border border-slate-200 bg-[#EDF1F6]/70 px-3.5 text-xs font-medium text-slate-700 transition-colors hover:border-sky-500/60 hover:bg-sky-50 hover:text-sky-700 dark:border-slate-800 dark:bg-[#0D1117] dark:text-slate-300 dark:hover:text-sky-200"
+                          >
+                            {presetLabel(preset)}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
@@ -967,8 +1014,8 @@ export function PrintStudioView({
               className="flex max-w-full items-center gap-1.5 text-start text-xs font-semibold text-slate-900 hover:text-sky-700 dark:text-slate-100 dark:hover:text-sky-300"
             >
               <span className={`h-2 w-2 shrink-0 rounded-full ${statusDotClass}`} />
-              <span dir="ltr" className="truncate">
-                {selectedPrinter?.name || t.targetPrinter}
+              <span dir={selectedPrinter ? 'ltr' : undefined} className="truncate">
+                {selectedPrinter?.name || t.noPrinterSelected}
               </span>
             </button>
             <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-600 dark:text-slate-400">
@@ -991,24 +1038,29 @@ export function PrintStudioView({
                   </span>
                 </>
               )}
-              <span aria-hidden="true">·</span>
-              <span className="num-tabular">
-                {totalSheets} {totalSheets === 1 ? t.sheetWord : t.sheetsWord}
-              </span>
-              <span aria-hidden="true" className="hidden sm:inline">
-                ·
-              </span>
-              <span dir="ltr" className="num-tabular hidden font-mono sm:inline">
-                {formatBytes(estimate.bytesTotal)}
-              </span>
+              {batchItemCount > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="num-tabular">
+                    {totalSheets} {totalSheets === 1 ? t.sheetWord : t.sheetsWord}
+                  </span>
+                  <span aria-hidden="true" className="hidden sm:inline">
+                    ·
+                  </span>
+                  <span dir="ltr" className="num-tabular hidden font-mono sm:inline">
+                    {formatBytes(estimate.bytesTotal)}
+                  </span>
+                </>
+              )}
             </div>
           </div>
 
           <button
             type="button"
             data-testid="print-now-btn"
+            disabled={batchItemCount === 0}
             onClick={handleSendClick}
-            className="inline-flex min-h-[42px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-sky-600 px-4 text-sm font-semibold text-white transition-all hover:bg-sky-500 active:scale-[0.98] sm:px-6 dark:bg-sky-500 dark:text-slate-950 dark:hover:bg-sky-400"
+            className="inline-flex min-h-[42px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-sky-600 px-4 text-sm font-semibold text-white transition-all hover:bg-sky-500 active:scale-[0.98] disabled:opacity-40 sm:px-6 dark:bg-sky-500 dark:text-slate-950 dark:hover:bg-sky-400"
           >
             <Printer className="h-4 w-4" />
             <span>{t.sendToPrinter}</span>

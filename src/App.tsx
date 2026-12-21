@@ -15,7 +15,11 @@ import { runPrinterDiscovery } from './engine/capacitorBridge';
 import { printDb } from './engine/db';
 import { getTranslations, type Locale, type ThemeMode } from './engine/i18n';
 import { calculateSheetCount, estimateSpoolPayload } from './engine/pageRange';
-import { SEED_DOCUMENTS, SEED_JOBS, SEED_PRESETS, SEED_PRINTERS } from './engine/seedData';
+import {
+  LEGACY_SEED_JOB_IDS,
+  LEGACY_SEED_PRESET_IDS,
+  LEGACY_SEED_PRINTER_IDS,
+} from './engine/seedData';
 import {
   DEFAULT_PRINT_SETTINGS,
   type DiscoveryMethod,
@@ -72,20 +76,20 @@ function UniPrintShell() {
     }
   }, [theme]);
 
-  // Start on Document Selection so users pick/order multiple files before previewing & printing.
+  // Start completely empty until the user adds files, printers, or jobs.
   const [tab, setTab] = useState<ActiveTab>('documents');
-  const [printers, setPrinters] = useState<PrinterDevice[]>(SEED_PRINTERS);
-  const [selectedPrinterId, setSelectedPrinterId] = useState<string>(SEED_PRINTERS[0].id);
-  const [library, setLibrary] = useState<PrintDocument[]>(SEED_DOCUMENTS);
-  const [batch, setBatch] = useState<PrintDocument[]>([SEED_DOCUMENTS[0], SEED_DOCUMENTS[1]]);
+  const [printers, setPrinters] = useState<PrinterDevice[]>([]);
+  const [selectedPrinterId, setSelectedPrinterId] = useState<string>('');
+  const [library, setLibrary] = useState<PrintDocument[]>([]);
+  const [batch, setBatch] = useState<PrintDocument[]>([]);
   const [settings, setSettings] = useState<PrintSettings>(() => ({
     ...DEFAULT_PRINT_SETTINGS,
-    colorMode: SEED_PRINTERS[0].capabilities.supportedColorModes[0] || 'grayscale',
-    dpi: SEED_PRINTERS[0].capabilities.supportedDpi[0] || 300,
-    inputTray: SEED_PRINTERS[0].capabilities.inputTrays[0] || 'Auto Select',
+    colorMode: 'grayscale',
+    dpi: 300,
+    inputTray: 'Auto Select',
   }));
-  const [presets, setPresets] = useState<PrintPreset[]>(SEED_PRESETS);
-  const [jobs, setJobs] = useState<PrintJob[]>(SEED_JOBS);
+  const [presets, setPresets] = useState<PrintPreset[]>([]);
+  const [jobs, setJobs] = useState<PrintJob[]>([]);
 
   const [isScanning, setIsScanning] = useState(false);
   const [scanProgressPct, setScanProgressPct] = useState(0);
@@ -103,6 +107,19 @@ function UniPrintShell() {
   useEffect(() => {
     let active = true;
     (async () => {
+      try {
+        if (window.localStorage.getItem('uniprint_seeds_purged_v1') !== '1') {
+          await printDb.purgeLegacyIds(
+            LEGACY_SEED_PRINTER_IDS,
+            LEGACY_SEED_JOB_IDS,
+            LEGACY_SEED_PRESET_IDS,
+          );
+          window.localStorage.setItem('uniprint_seeds_purged_v1', '1');
+        }
+      } catch {
+        // Ignore storage errors.
+      }
+
       const [storedPrinters, storedPresets, storedJobs] = await Promise.all([
         printDb.getPrinters(),
         printDb.getPresets(),
@@ -115,21 +132,9 @@ function UniPrintShell() {
         setSelectedPrinterId((prev) =>
           storedPrinters.some((p) => p.id === prev) ? prev : storedPrinters[0].id,
         );
-      } else {
-        SEED_PRINTERS.forEach((p) => void printDb.savePrinter(p));
       }
-
-      if (storedPresets.length > 0) {
-        setPresets(storedPresets);
-      } else {
-        SEED_PRESETS.forEach((p) => void printDb.savePreset(p));
-      }
-
-      if (storedJobs.length > 0) {
-        setJobs(storedJobs);
-      } else {
-        SEED_JOBS.forEach((j) => void printDb.saveJob(j));
-      }
+      if (storedPresets.length > 0) setPresets(storedPresets);
+      if (storedJobs.length > 0) setJobs(storedJobs);
     })();
     return () => {
       active = false;
@@ -670,6 +675,7 @@ function UniPrintShell() {
             activeDocument={combinedDocument}
             batchItemCount={batch.length}
             onEditDocuments={() => setTab('documents')}
+            onGoToPrinters={() => setTab('printers')}
             printers={printers}
             selectedPrinter={selectedPrinter}
             onSelectPrinter={handleSelectPrinter}
@@ -719,7 +725,7 @@ function UniPrintShell() {
                 onCancelJob={handleCancelJob}
                 onRetryJob={handleRetryJob}
                 onDeleteJob={handleDeleteJob}
-                onGoToStudio={() => setTab('studio')}
+                onGoToStudio={() => setTab('documents')}
               />
             )}
           </div>

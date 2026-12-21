@@ -109,4 +109,16 @@ export const printDb = {
   },
   savePreset: (preset: PrintPreset) => putItem(STORE_PRESETS, preset),
   deletePreset: (id: string) => deleteItem(STORE_PRESETS, id),
+
+  purgeLegacyIds: async (
+    printerIds: string[],
+    jobIds: string[],
+    presetIds: string[],
+  ) => {
+    await Promise.all([
+      ...printerIds.map((id) => deleteItem(STORE_PRINTERS, id)),
+      ...jobIds.map((id) => deleteItem(STORE_JOBS, id)),
+      ...presetIds.map((id) => deleteItem(STORE_PRESETS, id)),
+    ]);
+  },
 };

@@ -1,4 +1,3 @@
-import { DISCOVERABLE_EXTENDED_PRINTERS, SEED_PRINTERS } from './seedData';
 import type {
   DiscoveryEvent,
   DiscoveryMethod,
@@ -24,8 +23,8 @@ export function isNativeAndroid(): boolean {
 }
 
 /**
- * Unified discovery adapter bridging to PrinterDiscoveryPlugin.kt on Android
- * and simulating concurrent multi-protocol streaming in browser preview mode.
+ * Unified discovery adapter bridging to PrinterDiscoveryPlugin.kt on Android.
+ * In web browser mode, hardware mDNS/LAN/USB/BT scanning is unavailable so scan completes empty.
  */
 export function runPrinterDiscovery(
   methods: DiscoveryMethod[],
@@ -40,14 +39,11 @@ export function runPrinterDiscovery(
   }
 
   return new Promise((resolve) => {
-    const pool = [...SEED_PRINTERS, ...DISCOVERABLE_EXTENDED_PRINTERS].filter((p) =>
-      methods.includes(p.discoveryMethod),
-    );
     const timers: number[] = [];
 
     const finish = () => {
       timers.forEach((id) => window.clearTimeout(id));
-      onEvent({ type: 'progress', progressPct: 100, message: 'Discovery complete' });
+      onEvent({ type: 'progress', progressPct: 100, message: '0 found' });
       onEvent({ type: 'complete', progressPct: 100 });
       resolve();
     };
@@ -59,36 +55,19 @@ export function runPrinterDiscovery(
 
     signal.addEventListener('abort', finish, { once: true });
 
-    const stageMessages: Array<[number, string]> = [
-      [18, 'Querying mDNS (_ipp._tcp, _ipps._tcp, _pdl-datastream._tcp)…'],
-      [44, 'Running async subnet port sweep (631, 9100, 515) & SNMP sysDescr…'],
-      [68, 'Checking Wi-Fi Direct P2P peers & Bluetooth SPP/BLE…'],
-      [88, 'Inspecting USB OTG host class 0x07 & IEEE 1284 Device ID…'],
-    ];
-
-    stageMessages.forEach(([pct, message], idx) => {
-      timers.push(
-        window.setTimeout(() => {
-          if (signal.aborted) return;
-          onEvent({ type: 'progress', progressPct: pct, message });
-        }, idx * 520 + 120),
-      );
-    });
-
-    pool.forEach((device, idx) => {
-      timers.push(
-        window.setTimeout(() => {
-          if (signal.aborted) return;
-          onEvent({
-            type: 'device',
-            method: device.discoveryMethod,
-            device: { ...device, lastSeenAt: Date.now() },
-          });
-        }, idx * 360 + 280),
-      );
-    });
-
-    timers.push(window.setTimeout(finish, Math.max(2400, pool.length * 360 + 500)));
+    timers.push(
+      window.setTimeout(() => {
+        if (signal.aborted) return;
+        onEvent({ type: 'progress', progressPct: 45 });
+      }, 280),
+    );
+    timers.push(
+      window.setTimeout(() => {
+        if (signal.aborted) return;
+        onEvent({ type: 'progress', progressPct: 82 });
+      }, 620),
+    );
+    timers.push(window.setTimeout(finish, 900));
   });
 }
 

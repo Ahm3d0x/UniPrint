@@ -303,36 +303,38 @@ export function DocumentPickerView({
             </div>
           </section>
 
-          {/* Quick Sample Library */}
-          <section className="glass-panel rounded-2xl p-3.5 sm:p-4">
-            <h2 className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-              {t.libraryTitle}
-            </h2>
-            <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
-              {library.map((doc) => (
-                <button
-                  key={doc.id}
-                  type="button"
-                  onClick={() => onAddFromLibrary(doc)}
-                  className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-[#EDF1F6]/60 p-2.5 text-start transition-colors hover:border-sky-500/60 hover:bg-white dark:border-slate-800 dark:bg-[#0D1117] dark:hover:border-sky-400/50 dark:hover:bg-slate-900"
-                >
-                  <DocThumbnail doc={doc} />
-                  <div className="min-w-0 flex-1">
-                    <p
-                      dir="ltr"
-                      className="truncate text-start text-xs font-semibold text-slate-800 dark:text-slate-200"
-                    >
-                      {doc.name}
-                    </p>
-                    <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                      {getKindLabel(doc.kind, t)} · {doc.pageCount}p
-                    </p>
-                  </div>
-                  <Plus className="h-4 w-4 shrink-0 text-sky-600 dark:text-sky-400" />
-                </button>
-              ))}
-            </div>
-          </section>
+          {/* Quick Sample Library (only rendered if library has entries) */}
+          {library.length > 0 && (
+            <section className="glass-panel rounded-2xl p-3.5 sm:p-4">
+              <h2 className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                {t.libraryTitle}
+              </h2>
+              <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                {library.map((doc) => (
+                  <button
+                    key={doc.id}
+                    type="button"
+                    onClick={() => onAddFromLibrary(doc)}
+                    className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-[#EDF1F6]/60 p-2.5 text-start transition-colors hover:border-sky-500/60 hover:bg-white dark:border-slate-800 dark:bg-[#0D1117] dark:hover:border-sky-400/50 dark:hover:bg-slate-900"
+                  >
+                    <DocThumbnail doc={doc} />
+                    <div className="min-w-0 flex-1">
+                      <p
+                        dir="ltr"
+                        className="truncate text-start text-xs font-semibold text-slate-800 dark:text-slate-200"
+                      >
+                        {doc.name}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                        {getKindLabel(doc.kind, t)} · {doc.pageCount}p
+                      </p>
+                    </div>
+                    <Plus className="h-4 w-4 shrink-0 text-sky-600 dark:text-sky-400" />
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
         </div>
       </div>
 

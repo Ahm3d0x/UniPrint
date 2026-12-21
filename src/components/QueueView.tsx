@@ -141,7 +141,11 @@ export function QueueView({
           <h2 className="text-xs font-semibold text-slate-700 dark:text-slate-300">
             {t.alertsTitle}
           </h2>
-          {alertPrinters.length === 0 ? (
+          {printers.length === 0 ? (
+            <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">
+              {t.noPrinters}
+            </p>
+          ) : alertPrinters.length === 0 ? (
             <p className="mt-2 flex items-center gap-2 text-sm text-emerald-700 dark:text-emerald-300">
               <CheckCircle2 className="h-4 w-4" />
               {t.allReady}
@@ -201,7 +205,7 @@ export function QueueView({
               onClick={onGoToStudio}
               className="mt-4 min-h-[42px] rounded-xl bg-sky-600 px-5 text-xs font-semibold text-white hover:bg-sky-500 dark:bg-sky-500 dark:text-slate-950"
             >
-              {t.openStudio}
+              {t.navDocuments}
             </button>
           </div>
         ) : (

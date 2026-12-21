@@ -231,6 +231,8 @@ export interface Translations {
   toastBatchCleared: string;
   toastEmptyBatch: string;
   toastRemovedFromBatch: string;
+  noPrinterSelected: string;
+  noPresetsYet: string;
   errInvalidHost: string;
   errInvalidPort: string;
   errRangeFormat: string;
@@ -457,6 +459,8 @@ const AR: Translations = {
   toastBatchCleared: 'تم مسح الدفعة',
   toastEmptyBatch: 'اختر ملفاً واحداً على الأقل',
   toastRemovedFromBatch: 'تم الحذف من الدفعة',
+  noPrinterSelected: 'لا توجد طابعة',
+  noPresetsYet: 'لا توجد إعدادات محفوظة',
   errInvalidHost: 'عنوان IP غير صالح',
   errInvalidPort: 'المنفذ بين 1 و 65535',
   errRangeFormat: 'صيغة غير صحيحة (مثال: 1-3, 5)',
@@ -761,6 +765,8 @@ const EN: Translations = {
   toastBatchCleared: 'Batch cleared',
   toastEmptyBatch: 'Add at least one file',
   toastRemovedFromBatch: 'Removed',
+  noPrinterSelected: 'No printer',
+  noPresetsYet: 'No saved presets',
   errInvalidHost: 'Invalid IP or host',
   errInvalidPort: 'Port 1–65535',
   errRangeFormat: 'Use format 1-3, 5',
