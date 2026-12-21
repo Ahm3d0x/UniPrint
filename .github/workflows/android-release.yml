@@ -1,0 +1,168 @@
+name: Android APK Build & Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: 'APK build variant'
+        required: false
+        default: 'release'
+        type: choice
+        options:
+          - release
+          - debug
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    name: Build & Publish Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          # Requires package-lock.json in the repository root for cache hits.
+          cache: 'npm'
+
+      - name: Setup Java (JDK 17)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'gradle'
+
+      - name: Install web dependencies & build bundle
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            echo "::warning::package-lock.json missing; falling back to npm install."
+            npm install
+          fi
+          npm run build
+
+      - name: Sync Capacitor Android project
+        run: npx cap sync android
+
+      - name: Strip stray UTF-8 BOM from Java/Kotlin sources
+        run: |
+          if [ -d android/app/src/main/java ]; then
+            find android/app/src/main/java -type f \( -name '*.java' -o -name '*.kt' \) -print0 | \
+              while IFS= read -r -d '' file; do
+                if head -c 3 "$file" | od -An -tx1 | tr -d ' \n' | grep -qi '^efbbbf$'; then
+                  echo "Stripping UTF-8 BOM from $file"
+                  tail -c +4 "$file" > "${file}.nobom" && mv "${file}.nobom" "$file"
+                fi
+              done
+          fi
+
+      - name: Grant execute permission for Gradle wrapper
+        run: chmod +x android/gradlew
+
+      - name: Resolve build configuration & decode optional keystore
+        id: build_config
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          REQUESTED_TYPE: ${{ github.event.inputs.build_type || 'release' }}
+        run: |
+          has_signing_secrets="false"
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && \
+             [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && \
+             [ -n "$ANDROID_KEY_ALIAS" ] && \
+             [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            has_signing_secrets="true"
+          fi
+
+          if [ "$REQUESTED_TYPE" = "debug" ]; then
+            echo "gradle_task=assembleDebug" >> "$GITHUB_OUTPUT"
+            echo "raw_apk=android/app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_OUTPUT"
+            echo "apk_suffix=-debug" >> "$GITHUB_OUTPUT"
+            echo "signing_enabled=false" >> "$GITHUB_OUTPUT"
+          elif [ "$has_signing_secrets" = "true" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > android/app/release.keystore
+            echo "gradle_task=assembleRelease" >> "$GITHUB_OUTPUT"
+            echo "raw_apk=android/app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_OUTPUT"
+            echo "apk_suffix=" >> "$GITHUB_OUTPUT"
+            echo "signing_enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Signing secrets missing; building unsigned release APK. Configure ANDROID_KEYSTORE_* secrets for a signed release."
+            echo "gradle_task=assembleRelease" >> "$GITHUB_OUTPUT"
+            echo "raw_apk=android/app/build/outputs/apk/release/app-release-unsigned.apk" >> "$GITHUB_OUTPUT"
+            echo "apk_suffix=-unsigned" >> "$GITHUB_OUTPUT"
+            echo "signing_enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build APK with Gradle
+        working-directory: android
+        env:
+          SIGNING_ENABLED: ${{ steps.build_config.outputs.signing_enabled }}
+          GRADLE_TASK: ${{ steps.build_config.outputs.gradle_task }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ "$SIGNING_ENABLED" = "true" ]; then
+            ./gradlew "$GRADLE_TASK" --no-daemon \
+              -PuniprintKeystorePath="$(pwd)/app/release.keystore" \
+              -PuniprintKeystorePassword="$KEYSTORE_PASSWORD" \
+              -PuniprintKeyAlias="$KEY_ALIAS" \
+              -PuniprintKeyPassword="$KEY_PASSWORD"
+          else
+            ./gradlew "$GRADLE_TASK" --no-daemon
+          fi
+
+      - name: Rename APK output with app name and version ref
+        id: package_apk
+        env:
+          RAW_APK: ${{ steps.build_config.outputs.raw_apk }}
+          APK_SUFFIX: ${{ steps.build_config.outputs.apk_suffix }}
+        run: |
+          SAFE_REF=$(echo "${{ github.ref_name }}" | tr '/' '-')
+          OUT_NAME="PrintEngine-${SAFE_REF}${APK_SUFFIX}.apk"
+          OUT_PATH="dist-apk/${OUT_NAME}"
+          mkdir -p dist-apk
+          if [ ! -f "$RAW_APK" ]; then
+            FALLBACK=$(find android/app/build/outputs/apk -name '*.apk' | head -n 1)
+            if [ -z "$FALLBACK" ]; then
+              echo "::error::No generated APK found under android/app/build/outputs/apk."
+              exit 1
+            fi
+            cp "$FALLBACK" "$OUT_PATH"
+          else
+            cp "$RAW_APK" "$OUT_PATH"
+          fi
+          echo "apk_name=${OUT_NAME}" >> "$GITHUB_OUTPUT"
+          echo "apk_path=${OUT_PATH}" >> "$GITHUB_OUTPUT"
+          ls -lh "$OUT_PATH"
+
+      - name: Remove temporary decoded keystore
+        if: always()
+        run: rm -f android/app/release.keystore
+
+      - name: Upload APK build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package_apk.outputs.apk_name }}
+          path: ${{ steps.package_apk.outputs.apk_path }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Create GitHub Release with APK attached
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: ${{ steps.package_apk.outputs.apk_path }}

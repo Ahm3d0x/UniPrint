@@ -1,0 +1,6 @@
+{
+  "name": "UniPrint Engine",
+  "description": "Standalone, driverless universal mobile print engine for Android with multi-protocol printer discovery, IPP/IEEE 1284 capability detection, live canvas preview with dithering, and chunked job spooling.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

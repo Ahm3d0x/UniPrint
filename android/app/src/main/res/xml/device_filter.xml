@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- USB Printer Class 0x07 (matches all standard USB printers regardless of vendor) -->
+    <usb-device class="7" />
+
+    <!-- Optional vendor-specific thermal & label interfaces reported as Vendor Class 0xFF -->
+    <usb-device vendor-id="2655" />  <!-- Zebra Technologies (0x0A5F) -->
+    <usb-device vendor-id="1305" />  <!-- Star Micronics (0x0519) -->
+    <usb-device vendor-id="1208" />  <!-- Epson (0x04B8) -->
+    <usb-device vendor-id="1273" />  <!-- Brother (0x04F9) -->
+    <usb-device vendor-id="1008" />  <!-- HP (0x03F0) -->
+</resources>

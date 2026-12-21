@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path name="normalized_pages" path="print_cache/" />
+    <files-path name="spool_queue" path="spool/" />
+</paths>
