@@ -1,18 +1,6 @@
-interface CapacitorConfigLike {
-  appId: string;
-  appName: string;
-  webDir: string;
-  server?: {
-    androidScheme?: 'http' | 'https';
-    cleartext?: boolean;
-  };
-  android?: {
-    allowMixedContent?: boolean;
-    backgroundColor?: string;
-  };
-}
+import type { CapacitorConfig } from '@capacitor/cli';
 
-const config: CapacitorConfigLike = {
+const config: CapacitorConfig = {
   appId: 'com.uniprint.engine',
   appName: 'UniPrint Engine',
   webDir: 'dist',
@@ -22,7 +10,7 @@ const config: CapacitorConfigLike = {
   },
   android: {
     allowMixedContent: true,
-    backgroundColor: '#0A0D12',
+    backgroundColor: '#F4F6F9',
   },
 };
 

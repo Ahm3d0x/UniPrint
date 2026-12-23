@@ -2,6 +2,9 @@ name: Android APK Build & Release
 
 on:
   push:
+    branches:
+      - 'main'
+      - 'master'
     tags:
       - 'v*'
   workflow_dispatch:
@@ -9,11 +12,11 @@ on:
       build_type:
         description: 'APK build variant'
         required: false
-        default: 'release'
+        default: 'debug'
         type: choice
         options:
-          - release
           - debug
+          - release
 
 permissions:
   contents: write
@@ -27,32 +30,41 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js LTS
+      - name: Setup Node.js 24
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
-          # Requires package-lock.json in the repository root for cache hits.
-          cache: 'npm'
+          node-version: '24'
 
-      - name: Setup Java (JDK 17)
+      - name: Setup Java (JDK 21)
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
           cache: 'gradle'
 
-      - name: Install web dependencies & build bundle
+      - name: Accept Android SDK licenses
+        run: |
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          fi
+
+      - name: Install web dependencies & build offline bundle
         run: |
           if [ -f package-lock.json ]; then
             npm ci
           else
-            echo "::warning::package-lock.json missing; falling back to npm install."
-            npm install
+            echo "::notice::package-lock.json not found; installing with npm install."
+            npm install --no-audit --no-fund
           fi
           npm run build
 
-      - name: Sync Capacitor Android project
-        run: npx cap sync android
+      - name: Ensure Capacitor Android project files exist & sync web bundle
+        run: |
+          if [ ! -f android/gradlew ]; then
+            echo "::error::android/gradlew is missing. Push the full android/ directory generated with Capacitor."
+            exit 1
+          fi
+          npx cap sync android
 
       - name: Strip stray UTF-8 BOM from Java/Kotlin sources
         run: |
@@ -69,14 +81,15 @@ jobs:
       - name: Grant execute permission for Gradle wrapper
         run: chmod +x android/gradlew
 
-      - name: Resolve build configuration & decode optional keystore
+      - name: Resolve build variant & decode optional keystore
         id: build_config
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          REQUESTED_TYPE: ${{ github.event.inputs.build_type || 'release' }}
+          REQUESTED_TYPE: ${{ github.event.inputs.build_type || '' }}
+          REF_NAME: ${{ github.ref }}
         run: |
           has_signing_secrets="false"
           if [ -n "$ANDROID_KEYSTORE_BASE64" ] && \
@@ -86,22 +99,21 @@ jobs:
             has_signing_secrets="true"
           fi
 
-          if [ "$REQUESTED_TYPE" = "debug" ]; then
-            echo "gradle_task=assembleDebug" >> "$GITHUB_OUTPUT"
-            echo "raw_apk=android/app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_OUTPUT"
-            echo "apk_suffix=-debug" >> "$GITHUB_OUTPUT"
-            echo "signing_enabled=false" >> "$GITHUB_OUTPUT"
-          elif [ "$has_signing_secrets" = "true" ]; then
+          # Prefer signed release when secrets are configured and building a tag or explicit release.
+          if [ "$has_signing_secrets" = "true" ] && { [ "$REQUESTED_TYPE" = "release" ] || [[ "$REF_NAME" == refs/tags/v* ]]; }; then
             echo "$ANDROID_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > android/app/release.keystore
             echo "gradle_task=assembleRelease" >> "$GITHUB_OUTPUT"
             echo "raw_apk=android/app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_OUTPUT"
             echo "apk_suffix=" >> "$GITHUB_OUTPUT"
             echo "signing_enabled=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::warning::Signing secrets missing; building unsigned release APK. Configure ANDROID_KEYSTORE_* secrets for a signed release."
-            echo "gradle_task=assembleRelease" >> "$GITHUB_OUTPUT"
-            echo "raw_apk=android/app/build/outputs/apk/release/app-release-unsigned.apk" >> "$GITHUB_OUTPUT"
-            echo "apk_suffix=-unsigned" >> "$GITHUB_OUTPUT"
+            # Build auto-signed debug APK so it installs directly on Android devices with zero secrets.
+            if [ "$REQUESTED_TYPE" = "release" ] && [ "$has_signing_secrets" = "false" ]; then
+              echo "::warning::Signing secrets missing; falling back to installable debug APK so Android allows installation."
+            fi
+            echo "gradle_task=assembleDebug" >> "$GITHUB_OUTPUT"
+            echo "raw_apk=android/app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_OUTPUT"
+            echo "apk_suffix=-debug" >> "$GITHUB_OUTPUT"
             echo "signing_enabled=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -115,23 +127,23 @@ jobs:
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           if [ "$SIGNING_ENABLED" = "true" ]; then
-            ./gradlew "$GRADLE_TASK" --no-daemon \
+            ./gradlew "$GRADLE_TASK" --no-daemon --stacktrace \
               -PuniprintKeystorePath="$(pwd)/app/release.keystore" \
               -PuniprintKeystorePassword="$KEYSTORE_PASSWORD" \
               -PuniprintKeyAlias="$KEY_ALIAS" \
               -PuniprintKeyPassword="$KEY_PASSWORD"
           else
-            ./gradlew "$GRADLE_TASK" --no-daemon
+            ./gradlew "$GRADLE_TASK" --no-daemon --stacktrace
           fi
 
-      - name: Rename APK output with app name and version ref
+      - name: Package APK with app name and ref
         id: package_apk
         env:
           RAW_APK: ${{ steps.build_config.outputs.raw_apk }}
           APK_SUFFIX: ${{ steps.build_config.outputs.apk_suffix }}
         run: |
           SAFE_REF=$(echo "${{ github.ref_name }}" | tr '/' '-')
-          OUT_NAME="PrintEngine-${SAFE_REF}${APK_SUFFIX}.apk"
+          OUT_NAME="UniPrint-${SAFE_REF}${APK_SUFFIX}.apk"
           OUT_PATH="dist-apk/${OUT_NAME}"
           mkdir -p dist-apk
           if [ ! -f "$RAW_APK" ]; then

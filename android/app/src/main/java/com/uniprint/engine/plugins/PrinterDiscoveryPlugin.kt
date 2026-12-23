@@ -17,6 +17,7 @@ import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import android.net.wifi.p2p.WifiP2pManager
 import android.os.Build
+import androidx.core.content.ContextCompat
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
@@ -203,7 +204,7 @@ class PrinterDiscoveryPlugin : Plugin() {
                     PendingIntent.FLAG_MUTABLE
                 } else 0
                 val intent = PendingIntent.getBroadcast(context, 0, Intent(usbPermissionAction), flags)
-                context.registerReceiver(usbReceiver, IntentFilter(usbPermissionAction), Context.RECEIVER_NOT_EXPORTED)
+                ContextCompat.registerReceiver(context, usbReceiver, IntentFilter(usbPermissionAction), ContextCompat.RECEIVER_NOT_EXPORTED)
                 usbManager.requestPermission(device, intent)
                 return@forEach
             }
@@ -320,7 +321,7 @@ class PrinterDiscoveryPlugin : Plugin() {
             put("protocol", protocol)
             if (host != null) put("host", host)
             if (port != null) put("port", port)
-            extra?.keys()?.forEach { k -> put(k, extra.get(k)) }
+            extra?.keys()?.forEach { k -> extra.opt(k)?.let { put(k, it) } }
         }
         notifyListeners("printerFound", obj)
     }
