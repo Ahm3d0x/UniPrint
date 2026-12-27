@@ -3,6 +3,10 @@ package com.uniprint.engine
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.view.View
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import com.getcapacitor.BridgeActivity
 import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
@@ -17,6 +21,23 @@ class MainActivity : BridgeActivity() {
         registerPlugin(PrinterDriverPlugin::class.java)
         registerPlugin(PrintJobPlugin::class.java)
         super.onCreate(savedInstanceState)
+
+        // Apply system-bar and cutout insets so the WebView never renders under the status or nav bar
+        // on Android 15/16/17 enforced edge-to-edge mode.
+        val rootView = findViewById<View>(android.R.id.content)
+        rootView.setBackgroundColor(android.graphics.Color.parseColor("#F4F6F9"))
+        ViewCompat.setOnApplyWindowInsetsListener(rootView) { view, windowInsets ->
+            val insets = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            view.setPadding(insets.left, insets.top, insets.right, insets.bottom)
+            WindowInsetsCompat.CONSUMED
+        }
+        WindowCompat.getInsetsController(window, window.decorView)?.apply {
+            isAppearanceLightStatusBars = true
+            isAppearanceLightNavigationBars = true
+        }
+
         dispatchIncomingPrintIntent(intent)
     }
 
@@ -25,6 +46,7 @@ class MainActivity : BridgeActivity() {
         dispatchIncomingPrintIntent(intent)
     }
 
+    @Suppress("DEPRECATION")
     private fun dispatchIncomingPrintIntent(intent: Intent?) {
         if (intent == null) return
         val uris = mutableListOf<Uri>()

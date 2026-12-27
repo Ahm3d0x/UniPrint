@@ -275,9 +275,44 @@ function UniPrintShell() {
         } else if (ev.type === 'device' && ev.device) {
           const dev = ev.device;
           setPrinters((prev) => {
-            if (prev.some((p) => p.id === dev.id)) return prev;
-            void printDb.savePrinter(dev);
-            return [...prev, dev];
+            const matchIdx = prev.findIndex(
+              (p) => p.id === dev.id || (dev.host && p.host === dev.host),
+            );
+            if (matchIdx === -1) {
+              void printDb.savePrinter(dev);
+              return [...prev, dev];
+            }
+            const existing = prev[matchIdx];
+            const existingGeneric = existing.name.startsWith('Network Printer (');
+            const incomingGeneric = dev.name.startsWith('Network Printer (');
+            const shouldUpgradeName = existingGeneric && !incomingGeneric;
+            const shouldUpgradeIpp =
+              existing.protocol !== 'ipp' &&
+              existing.protocol !== 'ipps' &&
+              (dev.protocol === 'ipp' || dev.protocol === 'ipps');
+            const merged: PrinterDevice = {
+              ...existing,
+              name: shouldUpgradeName ? dev.name : existing.name,
+              manufacturer:
+                existing.manufacturer === 'Network Device' && dev.manufacturer !== 'Network Device'
+                  ? dev.manufacturer
+                  : existing.manufacturer,
+              model: shouldUpgradeName ? dev.model : existing.model,
+              protocol: shouldUpgradeIpp ? dev.protocol : existing.protocol,
+              port: shouldUpgradeIpp ? dev.port : existing.port,
+              resourcePath: existing.resourcePath || dev.resourcePath,
+              latencyMs: existing.latencyMs ?? dev.latencyMs,
+              lastSeenAt: Date.now(),
+              capabilities:
+                dev.capabilities.source === 'ipp_attributes' &&
+                existing.capabilities.source !== 'ipp_attributes'
+                  ? dev.capabilities
+                  : existing.capabilities,
+            };
+            void printDb.savePrinter(merged);
+            const next = [...prev];
+            next[matchIdx] = merged;
+            return next;
           });
         } else if (ev.type === 'complete') {
           setIsScanning(false);
