@@ -42,6 +42,12 @@ jobs:
           java-version: '21'
           cache: 'gradle'
 
+      - name: Restore or persist shared debug keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: uniprint-android-debug-keystore-v1
+
       - name: Accept Android SDK licenses
         run: |
           if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
