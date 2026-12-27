@@ -513,30 +513,40 @@ class PrinterDiscoveryPlugin : Plugin() {
 
         // 1. Try IPP Get-Printer-Attributes on common paths (Ricoh/HP/Epson/Brother/Canon).
         if (hasIppPort) {
-            val ippPaths = listOf("/ipp/print", "/ipp/printer", "/ipp", "/")
+            val ippPaths = listOf("/printer", "/ipp/print", "/ipp", "/ipp/printer", "/ipp/port1", "/")
             for (path in ippPaths) {
-                try {
-                    val ippReq = buildIppInfoRequest("ipp://$ip:631$path")
-                    val req = Request.Builder()
-                        .url("http://$ip:631$path")
-                        .post(ippReq.toRequestBody("application/ipp".toMediaType()))
-                        .build()
-                    probeHttpClient.newCall(req).execute().use { res ->
-                        if (res.isSuccessful) {
-                            val bytes = res.body?.bytes() ?: ByteArray(0)
-                            val parsed = parseIppInfo(bytes)
-                            if (parsed.formats.isNotEmpty() || parsed.model != null || parsed.displayName != null) {
-                                displayName = parsed.displayName ?: parsed.model
-                                model = parsed.model
-                                formats = parsed.formats
-                                resourcePath = path
-                                break
+                val uris = listOf("ipp://$ip:631$path", "ipp://$ip$path")
+                var foundValid = false
+                for (uri in uris) {
+                    try {
+                        val ippReq = buildIppInfoRequest(uri)
+                        val req = Request.Builder()
+                            .url("http://$ip:631$path")
+                            .post(ippReq.toRequestBody("application/ipp".toMediaType()))
+                            .build()
+                        probeHttpClient.newCall(req).execute().use { res ->
+                            if (res.isSuccessful) {
+                                val bytes = res.body?.bytes() ?: ByteArray(0)
+                                val statusOk = bytes.size >= 4 &&
+                                    (((bytes[2].toInt() and 0xFF) shl 8) or (bytes[3].toInt() and 0xFF)) in 0x0000..0x00FF
+                                if (statusOk) {
+                                    val parsed = parseIppInfo(bytes)
+                                    if (parsed.formats.isNotEmpty() || parsed.model != null || parsed.displayName != null) {
+                                        displayName = parsed.displayName ?: parsed.model
+                                        model = parsed.model
+                                        formats = parsed.formats
+                                        resourcePath = path
+                                        foundValid = true
+                                    }
+                                }
                             }
                         }
+                        if (foundValid) break
+                    } catch (_: Exception) {
+                        // Try next URI/path.
                     }
-                } catch (_: Exception) {
-                    // Try next path.
                 }
+                if (foundValid) break
             }
         }
 

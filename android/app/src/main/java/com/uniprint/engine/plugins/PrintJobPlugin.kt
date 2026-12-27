@@ -25,6 +25,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
 import okio.BufferedSink
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
@@ -331,11 +332,137 @@ class PrintJobPlugin : Plugin() {
         call.resolve(JSObject().put("cancelled", true))
     }
 
+    private data class IppEndpoint(val httpUrl: String, val printerUri: String, val path: String)
+
+    /**
+     * Quickly probes candidate IPP endpoints & printer-uri variants with a tiny Get-Printer-Attributes
+     * request so we discover the exact path/URI a printer (e.g. Ricoh Aficio MP C305) accepts before
+     * streaming a large PDF payload.
+     */
+    private fun resolveIppCandidates(
+        host: String,
+        port: Int,
+        useTls: Boolean,
+        initialPath: String
+    ): List<IppEndpoint> {
+        val scheme = if (useTls) "https" else "http"
+        val paths = linkedSetOf<String>().apply {
+            add(if (initialPath.startsWith("/")) initialPath else "/$initialPath")
+            add("/printer")
+            add("/ipp/print")
+            add("/ipp")
+            add("/ipp/printer")
+            add("/ipp/port1")
+            add("/printers/lp")
+            add("/")
+        }.toList()
+
+        val found = mutableListOf<IppEndpoint>()
+        val probeResults = linkedSetOf<IppEndpoint>()
+
+        for (path in paths) {
+            val httpUrl = "$scheme://$host:$port$path"
+            val uris = linkedSetOf<String>().apply {
+                add("ipp://$host:$port$path")
+                if (port == 631) add("ipp://$host$path")
+                add("$scheme://$host:$port$path")
+                if (port == 631) add("$scheme://$host$path")
+            }
+
+            var accepted = false
+            for (uri in uris) {
+                try {
+                    val probeReqBytes = buildIppGetAttributesProbe(uri)
+                    val req = Request.Builder()
+                        .url(httpUrl)
+                        .post(probeReqBytes.toRequestBody("application/ipp".toMediaType()))
+                        .build()
+                    ippClient.newCall(req).execute().use { res ->
+                        if (!res.isSuccessful) {
+                            if (res.code == 404 || res.code == 405) {
+                                return@use
+                            }
+                            return@use
+                        }
+                        val bytes = res.body?.bytes() ?: return@use
+                        if (bytes.size >= 4) {
+                            val status = ((bytes[2].toInt() and 0xFF) shl 8) or (bytes[3].toInt() and 0xFF)
+                            if (status in 0x0000..0x00FF) {
+                                val advertisedUri = parseIppPrinterUriSupported(bytes)
+                                if (advertisedUri != null) {
+                                    found.add(IppEndpoint(httpUrl, advertisedUri, path))
+                                }
+                                found.add(IppEndpoint(httpUrl, uri, path))
+                                accepted = true
+                            }
+                        }
+                    }
+                    if (accepted) break
+                } catch (_: Exception) {
+                    // Try next URI/path.
+                }
+            }
+            if (accepted) break
+
+            // Keep as fallback candidate even if Get-Printer-Attributes was rejected.
+            probeResults.add(IppEndpoint(httpUrl, "ipp://$host:$port$path", path))
+            if (port == 631) probeResults.add(IppEndpoint(httpUrl, "ipp://$host$path", path))
+        }
+
+        if (found.isNotEmpty()) {
+            Log.i(tag, "Resolved IPP endpoint: ${found.first().httpUrl} (printer-uri=${found.first().printerUri})")
+            return (found + probeResults).distinctBy { "${it.httpUrl}|${it.printerUri}" }
+        }
+        return probeResults.toList()
+    }
+
+    private fun buildIppGetAttributesProbe(printerUri: String): ByteArray {
+        val baos = ByteArrayOutputStream()
+        val out = DataOutputStream(baos)
+        out.writeByte(0x01)
+        out.writeByte(0x01)
+        out.writeShort(0x000B) // Get-Printer-Attributes
+        out.writeInt(1)
+        out.writeByte(0x01)
+        writeIppString(out, 0x47, "attributes-charset", "utf-8")
+        writeIppString(out, 0x48, "attributes-natural-language", "en")
+        writeIppString(out, 0x45, "printer-uri", printerUri)
+        out.writeByte(0x03)
+        return baos.toByteArray()
+    }
+
+    private fun parseIppPrinterUriSupported(bytes: ByteArray): String? {
+        var idx = 8
+        var currentName = ""
+        while (idx < bytes.size) {
+            val tag = bytes[idx].toInt() and 0xFF
+            idx++
+            if (tag == 0x03) break
+            if (tag <= 0x0F) continue
+            if (idx + 2 > bytes.size) break
+            val nameLen = ((bytes[idx].toInt() and 0xFF) shl 8) or (bytes[idx + 1].toInt() and 0xFF)
+            idx += 2
+            if (idx + nameLen > bytes.size) break
+            if (nameLen > 0) currentName = String(bytes, idx, nameLen, Charsets.UTF_8)
+            idx += nameLen
+            if (idx + 2 > bytes.size) break
+            val valLen = ((bytes[idx].toInt() and 0xFF) shl 8) or (bytes[idx + 1].toInt() and 0xFF)
+            idx += 2
+            if (idx + valLen > bytes.size) break
+            val valueStr = String(bytes, idx, valLen, Charsets.UTF_8).trim()
+            idx += valLen
+            if (currentName == "printer-uri-supported" && valueStr.isNotEmpty()) {
+                return valueStr
+            }
+        }
+        return null
+    }
+
     /**
      * Real RFC 8011 IPP/1.1 Print-Job (0x0002) request streaming header + document bytes.
-     * Verifies the binary IPP status code inside the HTTP response body (HTTP 200 can still carry an IPP error!).
-     * Automatically falls back across common printer resource paths and retries without optional job attributes
-     * if older printers (like Ricoh Aficio MP series) return 0x040B.
+     * Pre-resolves the working endpoint/printer-uri via Get-Printer-Attributes, checks the binary
+     * IPP status code inside HTTP 200 bodies, retries on 0x0406 across paths/URIs, and retries
+     * without optional job attributes on 0x040B.
      */
     private suspend fun streamIppPrintJob(
         jobId: String,
@@ -352,25 +479,21 @@ class PrintJobPlugin : Plugin() {
         orientation: String
     ) {
         if (host.isBlank()) throw IllegalArgumentException("Printer host/IP is missing.")
-        val scheme = if (useTls) "https" else "http"
-        val pathsToTry = linkedSetOf<String>().apply {
-            add(if (initialPath.startsWith("/")) initialPath else "/$initialPath")
-            add("/ipp/print")
-            add("/ipp/printer")
-            add("/ipp")
-            add("/printer")
-        }.toList()
+        val candidates = resolveIppCandidates(host, port, useTls, initialPath)
 
         var lastError: Exception? = null
-        for (path in pathsToTry) {
+        val triedSummary = mutableListOf<String>()
+
+        for (endpoint in candidates) {
             currentCoroutineContext().ensureActive()
-            val printerUri = "ipp://$host:$port$path"
-            val httpUrl = "$scheme://$host:$port$path"
+            triedSummary.add("${endpoint.path}")
 
             val attempts = listOf(true, false) // First with optional job attributes, then minimal.
+            var moveToNextEndpoint = false
+
             for (includeJobAttrs in attempts) {
                 val header = buildIppPrintJobHeader(
-                    printerUri = printerUri,
+                    printerUri = endpoint.printerUri,
                     jobName = jobName,
                     documentFormat = documentFormat,
                     copies = copies,
@@ -401,43 +524,49 @@ class PrintJobPlugin : Plugin() {
                 }
 
                 val req = Request.Builder()
-                    .url(httpUrl)
+                    .url(endpoint.httpUrl)
                     .post(streamingBody)
                     .build()
 
                 try {
+                    var retryMinimal = false
                     ippClient.newCall(req).execute().use { res ->
                         if (res.code == 404 || res.code == 405) {
-                            lastError = IllegalStateException("IPP endpoint $path returned HTTP ${res.code}")
-                            return@use // try next path
+                            lastError = IllegalStateException("IPP endpoint ${endpoint.path} returned HTTP ${res.code}")
+                            moveToNextEndpoint = true
+                            return@use
                         }
                         if (!res.isSuccessful) {
-                            throw IllegalStateException("IPP HTTP error ${res.code} (${res.message}) at $path")
+                            throw IllegalStateException("IPP HTTP error ${res.code} (${res.message}) at ${endpoint.path}")
                         }
                         val bodyBytes = res.body?.bytes() ?: ByteArray(0)
                         if (bodyBytes.size < 4) {
-                            throw IllegalStateException("Invalid/empty IPP response from $host:$port$path")
+                            throw IllegalStateException("Invalid/empty IPP response from ${endpoint.httpUrl}")
                         }
                         val statusCode = ((bodyBytes[2].toInt() and 0xFF) shl 8) or (bodyBytes[3].toInt() and 0xFF)
                         if (statusCode in 0x0000..0x00FF) {
-                            Log.i(tag, "IPP Print-Job accepted by $host:$port$path (status=0x${statusCode.toString(16)})")
+                            Log.i(tag, "IPP Print-Job accepted by ${endpoint.httpUrl} uri=${endpoint.printerUri} (status=0x${statusCode.toString(16)})")
                             return // Genuine success!
                         }
                         val statusMsg = parseIppStatusMessage(bodyBytes)
+                        if (statusCode == 0x0406) {
+                            Log.w(tag, "IPP 0x0406 (not-found) at ${endpoint.httpUrl} uri=${endpoint.printerUri}, trying next candidate")
+                            lastError = IllegalStateException("IPP 0x0406 at ${endpoint.path} (${endpoint.printerUri})")
+                            moveToNextEndpoint = true
+                            return@use
+                        }
                         if (statusCode == 0x040B && includeJobAttrs) {
                             Log.w(tag, "Printer rejected optional IPP job attributes (0x040B), retrying minimal header")
                             lastError = IllegalStateException("IPP 0x040B: ${statusMsg ?: "attributes-or-values-not-supported"}")
-                            return@use // retry without optional job attrs
+                            retryMinimal = true
+                            return@use
                         }
                         throw IllegalStateException(
                             "Printer rejected IPP job (0x${statusCode.toString(16).padStart(4, '0')}): ${statusMsg ?: describeIppStatus(statusCode)}"
                         )
                     }
-                    // Only break to next path on 404/405, or continue to minimal retry on 0x040B.
-                    val errMsg = lastError?.message.orEmpty()
-                    if (errMsg.contains("HTTP 404") || errMsg.contains("HTTP 405")) {
-                        break
-                    }
+                    if (moveToNextEndpoint) break
+                    if (!retryMinimal) break
                 } catch (e: Exception) {
                     if (e.message?.startsWith("Printer rejected IPP job") == true ||
                         e.message?.startsWith("IPP HTTP error") == true
@@ -445,11 +574,15 @@ class PrintJobPlugin : Plugin() {
                         throw e
                     }
                     lastError = e
-                    break // connection failure on this path — stop retrying minimal header on same broken path
+                    moveToNextEndpoint = true
+                    break
                 }
             }
         }
-        throw lastError ?: IllegalStateException("Could not submit IPP job to $host:$port")
+        val tried = triedSummary.distinct().joinToString(", ")
+        throw IllegalStateException(
+            "${lastError?.message ?: "IPP endpoint not found"} [tried: $tried]. Try switching Protocol to RAW JetDirect (9100) in Driver Settings."
+        )
     }
 
     private fun buildIppPrintJobHeader(
