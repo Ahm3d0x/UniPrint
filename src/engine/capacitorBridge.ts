@@ -1,12 +1,16 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import type {
+  ColorMode,
   DiscoveryEvent,
   DiscoveryMethod,
+  DuplexMode,
   HandshakeResult,
+  Orientation,
   PdlLanguage,
   PrinterCapabilities,
   PrinterDevice,
   PrinterProtocol,
+  PrintJobStatus,
 } from './types';
 
 interface RawNativePrinter {
@@ -50,7 +54,68 @@ interface PrinterDiscoveryNativePlugin {
   ): Promise<PluginListenerHandle>;
 }
 
+export interface NativePdfImportResult {
+  filePath: string;
+  sizeBytes: number;
+  pageCount: number;
+  pages: Array<{ index: number; pdfPageIndex: number; widthPx: number; heightPx: number }>;
+}
+
+export interface NativeJobProgressEvent {
+  jobId: string;
+  status: PrintJobStatus;
+  bytesSent: number;
+  bytesTotal: number;
+  errorReason?: string;
+}
+
+interface PrintJobNativePlugin {
+  beginFileUpload(options: { fileName: string }): Promise<{ uploadId: string; filePath: string }>;
+  appendFileChunk(options: {
+    uploadId: string;
+    base64Chunk: string;
+  }): Promise<{ bytesWritten: number }>;
+  finalizePdfUpload(options: { uploadId: string }): Promise<NativePdfImportResult>;
+  renderPdfPage(options: {
+    filePath: string;
+    pageIndex: number;
+    maxEdge?: number;
+  }): Promise<{ dataUrl: string; widthPx: number; heightPx: number }>;
+  buildPdfFromImages(options: {
+    fileName: string;
+    pages: Array<{ dataUrl: string; widthMm: number; heightMm: number }>;
+  }): Promise<{ filePath: string; sizeBytes: number }>;
+  submitJob(options: {
+    jobId: string;
+    filePath: string;
+    protocol: PrinterProtocol;
+    host?: string;
+    port?: number;
+    resourcePath?: string;
+    documentFormat?: string;
+    jobName?: string;
+    copies?: number;
+    duplex?: DuplexMode;
+    colorMode?: ColorMode;
+    orientation?: Orientation;
+    bluetoothAddress?: string;
+    usbVendorId?: number;
+  }): Promise<{ jobId: string; status: string; bytesTotal: number }>;
+  pauseJob(options: { jobId: string }): Promise<{ paused: boolean }>;
+  resumeJob(options: { jobId: string }): Promise<{ resumed: boolean }>;
+  cancelJob(options: { jobId: string }): Promise<{ cancelled: boolean }>;
+  addListener(
+    eventName: 'jobProgress',
+    listenerFunc: (data: NativeJobProgressEvent) => void,
+  ): Promise<PluginListenerHandle>;
+}
+
 const nativePrinterDiscovery = registerPlugin<PrinterDiscoveryNativePlugin>('PrinterDiscovery');
+const nativePrintJob = registerPlugin<PrintJobNativePlugin>('PrintJob');
+
+const pdfPageCache = new Map<string, string>();
+let jobListenerHandlePromise: Promise<PluginListenerHandle> | null = null;
+const jobProgressCallbacks = new Map<string, (ev: NativeJobProgressEvent) => void>();
 
 export function isNativeAndroid(): boolean {
   try {
@@ -58,6 +123,180 @@ export function isNativeAndroid(): boolean {
   } catch {
     return false;
   }
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+/**
+ * Uploads a real PDF File in 512 KB chunks to Android app cache and parses its real pages with PdfRenderer.
+ */
+export async function importRealPdfFile(file: File): Promise<NativePdfImportResult> {
+  if (!isNativeAndroid()) {
+    throw new Error('Native PDF import is available on Android.');
+  }
+  const { uploadId } = await nativePrintJob.beginFileUpload({ fileName: file.name });
+  const buffer = new Uint8Array(await file.arrayBuffer());
+  const chunkSize = 512 * 1024;
+  for (let offset = 0; offset < buffer.length; offset += chunkSize) {
+    const slice = buffer.subarray(offset, Math.min(offset + chunkSize, buffer.length));
+    await nativePrintJob.appendFileChunk({
+      uploadId,
+      base64Chunk: uint8ToBase64(slice),
+    });
+  }
+  return await nativePrintJob.finalizePdfUpload({ uploadId });
+}
+
+/**
+ * Renders a real PDF page from Android app cache into a JPEG data URL using native PdfRenderer.
+ */
+export async function renderRealPdfPage(
+  filePath: string,
+  pageIndex: number,
+  maxEdge = 1200,
+): Promise<string> {
+  const key = `${filePath}::${pageIndex}::${maxEdge}`;
+  const cached = pdfPageCache.get(key);
+  if (cached) return cached;
+
+  const res = await nativePrintJob.renderPdfPage({ filePath, pageIndex, maxEdge });
+  if (pdfPageCache.size > 40) {
+    const firstKey = pdfPageCache.keys().next().value;
+    if (firstKey) pdfPageCache.delete(firstKey);
+  }
+  pdfPageCache.set(key, res.dataUrl);
+  return res.dataUrl;
+}
+
+/**
+ * Packages rendered sheet images (JPEG/PNG data URLs) into a real printable PDF file on Android.
+ */
+export async function buildNativePdfFromSheets(
+  fileName: string,
+  pages: Array<{ dataUrl: string; widthMm: number; heightMm: number }>,
+): Promise<{ filePath: string; sizeBytes: number }> {
+  return await nativePrintJob.buildPdfFromImages({ fileName, pages });
+}
+
+/**
+ * Renders a real plain-text file onto an offscreen canvas data URL so preview shows the user's actual text.
+ */
+export function renderTextToDataUrl(text: string, title: string, widthPx = 794, heightPx = 1123): string {
+  const canvas = document.createElement('canvas');
+  canvas.width = widthPx;
+  canvas.height = heightPx;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return '';
+
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, widthPx, heightPx);
+
+  ctx.fillStyle = '#0f172a';
+  ctx.font = 'bold 20px "IBM Plex Sans Arabic", sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText(title, 48, 60);
+
+  ctx.strokeStyle = '#e2e8f0';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(48, 76);
+  ctx.lineTo(widthPx - 48, 76);
+  ctx.stroke();
+
+  ctx.fillStyle = '#1e293b';
+  ctx.font = '16px "JetBrains Mono", "IBM Plex Sans Arabic", monospace';
+  const maxWidth = widthPx - 96;
+  const lineHeight = 26;
+  let y = 112;
+
+  const paragraphs = text.replace(/\r\n/g, '\n').split('\n');
+  for (const para of paragraphs) {
+    if (y > heightPx - 48) break;
+    if (!para) {
+      y += lineHeight;
+      continue;
+    }
+    const words = para.split(' ');
+    let line = '';
+    for (const word of words) {
+      const test = line ? `${line} ${word}` : word;
+      if (ctx.measureText(test).width > maxWidth && line) {
+        ctx.fillText(line, 48, y);
+        line = word;
+        y += lineHeight;
+        if (y > heightPx - 48) break;
+      } else {
+        line = test;
+      }
+    }
+    if (line && y <= heightPx - 48) {
+      ctx.fillText(line, 48, y);
+      y += lineHeight;
+    }
+  }
+
+  return canvas.toDataURL('image/png');
+}
+
+function ensureJobProgressListener(): Promise<PluginListenerHandle> {
+  if (!jobListenerHandlePromise) {
+    jobListenerHandlePromise = nativePrintJob.addListener('jobProgress', (ev) => {
+      const cb = jobProgressCallbacks.get(ev.jobId);
+      if (cb) cb(ev);
+      if (ev.status === 'completed' || ev.status === 'failed' || ev.status === 'cancelled') {
+        jobProgressCallbacks.delete(ev.jobId);
+      }
+    });
+  }
+  return jobListenerHandlePromise;
+}
+
+export async function submitNativePrintJob(
+  options: {
+    jobId: string;
+    filePath: string;
+    protocol: PrinterProtocol;
+    host?: string;
+    port?: number;
+    resourcePath?: string;
+    documentFormat?: string;
+    jobName: string;
+    copies: number;
+    duplex: DuplexMode;
+    colorMode: ColorMode;
+    orientation: Orientation;
+    bluetoothAddress?: string;
+    usbVendorId?: number;
+  },
+  onProgress: (ev: NativeJobProgressEvent) => void,
+): Promise<{ jobId: string; status: string; bytesTotal: number }> {
+  await ensureJobProgressListener();
+  jobProgressCallbacks.set(options.jobId, onProgress);
+  try {
+    return await nativePrintJob.submitJob(options);
+  } catch (err) {
+    jobProgressCallbacks.delete(options.jobId);
+    throw err;
+  }
+}
+
+export async function pauseNativeJob(jobId: string): Promise<void> {
+  if (isNativeAndroid()) await nativePrintJob.pauseJob({ jobId });
+}
+
+export async function resumeNativeJob(jobId: string): Promise<void> {
+  if (isNativeAndroid()) await nativePrintJob.resumeJob({ jobId });
+}
+
+export async function cancelNativeJob(jobId: string): Promise<void> {
+  if (isNativeAndroid()) await nativePrintJob.cancelJob({ jobId });
 }
 
 function mapFormatsToPdls(formats: string[]): PdlLanguage[] {
@@ -167,11 +406,6 @@ function normalizeNativePrinter(raw: RawNativePrinter): PrinterDevice {
   };
 }
 
-/**
- * Unified discovery adapter bridging to PrinterDiscoveryPlugin.kt on Android.
- * Subscribes to native `printerFound`, `scanProgress`, and `scanComplete` events
- * BEFORE invoking `startScan`, ensuring asynchronous mDNS/LAN/BT/USB results are received.
- */
 export function runPrinterDiscovery(
   methods: DiscoveryMethod[],
   onEvent: (event: DiscoveryEvent) => void,
@@ -261,7 +495,6 @@ export function runPrinterDiscovery(
     });
   }
 
-  // Web browser preview fallback (no native sockets/mDNS available in browser sandbox).
   return new Promise((resolve) => {
     const timers: number[] = [];
 
@@ -295,10 +528,6 @@ export function runPrinterDiscovery(
   });
 }
 
-/**
- * Performs a TCP socket handshake probe via native Kotlin plugin on Android,
- * or deterministic latency simulation in the web preview.
- */
 export async function testTcpHandshake(
   host: string,
   port: number,
@@ -345,9 +574,6 @@ export async function testTcpHandshake(
   };
 }
 
-/**
- * Builds a manual PrinterDevice record after TCP probe and capability normalization.
- */
 export function buildManualPrinterDevice(
   name: string,
   host: string,

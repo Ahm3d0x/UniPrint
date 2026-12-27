@@ -11,10 +11,21 @@ import {
   createBlankPageDocument,
   reorderBatchItems,
 } from './engine/batchComposer';
-import { runPrinterDiscovery } from './engine/capacitorBridge';
+import {
+  buildNativePdfFromSheets,
+  cancelNativeJob,
+  importRealPdfFile,
+  isNativeAndroid,
+  pauseNativeJob,
+  renderTextToDataUrl,
+  resumeNativeJob,
+  runPrinterDiscovery,
+  submitNativePrintJob,
+} from './engine/capacitorBridge';
+import { renderSheetToDataUrl } from './components/LivePreviewCanvas';
 import { printDb } from './engine/db';
 import { getTranslations, type Locale, type ThemeMode } from './engine/i18n';
-import { calculateSheetCount, estimateSpoolPayload } from './engine/pageRange';
+import { calculateSheetCount } from './engine/pageRange';
 import {
   LEGACY_SEED_JOB_IDS,
   LEGACY_SEED_PRESET_IDS,
@@ -141,51 +152,19 @@ function UniPrintShell() {
     };
   }, []);
 
-  useEffect(() => {
-    const hasActive = jobs.some((j) => j.status === 'printing' || j.status === 'queued');
-    if (!hasActive) return;
-
-    const timer = window.setInterval(() => {
-      setJobs((prev) => {
-        let changed = false;
-        const next = prev.map((job) => {
-          if (job.status === 'queued') {
-            changed = true;
-            const started = { ...job, status: 'printing' as const, startedAt: Date.now() };
-            void printDb.saveJob(started);
-            return started;
-          }
-          if (job.status === 'printing') {
-            changed = true;
-            const chunksSent = Math.min(job.chunkCount, job.chunksSent + 1);
-            const bytesSent = Math.min(
-              job.bytesTotal,
-              Math.round((chunksSent / Math.max(1, job.chunkCount)) * job.bytesTotal),
-            );
-            const pagesSent = Math.min(
-              job.totalPages,
-              Math.floor((chunksSent / Math.max(1, job.chunkCount)) * job.totalPages),
-            );
-            const done = chunksSent >= job.chunkCount;
-            const updated: PrintJob = {
-              ...job,
-              chunksSent,
-              bytesSent,
-              pagesSent,
-              status: done ? 'completed' : 'printing',
-              completedAt: done ? Date.now() : undefined,
-            };
-            void printDb.saveJob(updated);
-            return updated;
-          }
-          return job;
-        });
-        return changed ? next : prev;
-      });
-    }, 480);
-
-    return () => window.clearInterval(timer);
-  }, [jobs]);
+  const spoolFileMapRef = useRef<
+    Map<
+      string,
+      {
+        filePath: string;
+        documentFormat: string;
+        printer: PrinterDevice;
+        protocol: PrinterProtocol;
+        settings: PrintSettings;
+        jobName: string;
+      }
+    >
+  >(new Map());
 
   const selectedPrinter = printers.find((p) => p.id === selectedPrinterId) || printers[0] || null;
   const combinedDocument = useMemo(
@@ -338,26 +317,28 @@ function UniPrintShell() {
 
   const handleImportFiles = (files: FileList) => {
     const fileArray = Array.from(files);
-    const created: PrintDocument[] = [];
-    let remaining = fileArray.length;
+    if (fileArray.length === 0) return;
 
-    const finalize = () => {
-      if (created.length === 0) return;
-      setLibrary((prev) => [...created, ...prev]);
-      setBatch((prev) => [...prev, ...created]);
-      setSettings((prev) => ({ ...prev, pageRange: '' }));
-      toast(t.toastImported(created.length), 'success');
-    };
+    void (async () => {
+      const created: PrintDocument[] = [];
+      for (let idx = 0; idx < fileArray.length; idx++) {
+        const file = fileArray[idx];
+        const isImage = file.type.startsWith('image/');
+        const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+        const id = `doc-upload-${Date.now()}-${idx}`;
 
-    fileArray.forEach((file, idx) => {
-      const isImage = file.type.startsWith('image/');
-      const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
-      const id = `doc-upload-${Date.now()}-${idx}`;
-
-      if (isImage) {
-        const reader = new FileReader();
-        reader.onload = () => {
-          const dataUrl = typeof reader.result === 'string' ? reader.result : undefined;
+        if (isImage) {
+          const dataUrl = await new Promise<string | undefined>((resolve) => {
+            const reader = new FileReader();
+            reader.onload = () =>
+              resolve(typeof reader.result === 'string' ? reader.result : undefined);
+            reader.onerror = () => resolve(undefined);
+            reader.readAsDataURL(file);
+          });
+          if (!dataUrl) {
+            toast(`${file.name}: فشل قراءة الصورة`, 'error');
+            continue;
+          }
           created.push({
             id,
             name: file.name,
@@ -380,57 +361,106 @@ function UniPrintShell() {
               },
             ],
           });
-          remaining -= 1;
-          if (remaining === 0) finalize();
-        };
-        reader.readAsDataURL(file);
-      } else {
-        created.push({
-          id,
-          name: file.name,
-          mimeType: file.type || (isPdf ? 'application/pdf' : 'text/plain'),
-          kind: isPdf ? 'pdf' : 'receipt',
-          sizeBytes: file.size,
-          pageCount: isPdf ? 2 : 1,
-          createdAt: Date.now(),
-          nativePdfPassthrough: isPdf,
-          pages: isPdf
-            ? [
+        } else if (isPdf) {
+          if (isNativeAndroid()) {
+            try {
+              const imported = await importRealPdfFile(file);
+              created.push({
+                id,
+                name: file.name,
+                mimeType: 'application/pdf',
+                kind: 'pdf',
+                sizeBytes: imported.sizeBytes || file.size,
+                pageCount: imported.pageCount,
+                createdAt: Date.now(),
+                nativePdfPassthrough: true,
+                nativeFilePath: imported.filePath,
+                pages: imported.pages.map((p) => ({
+                  index: p.index,
+                  label: `PDF ${p.index}`,
+                  widthPx: p.widthPx,
+                  heightPx: p.heightPx,
+                  sourceType: 'native_pdf_page',
+                  nativeFilePath: imported.filePath,
+                  pdfPageIndex: p.pdfPageIndex,
+                  originName: file.name,
+                  originKind: 'pdf',
+                })),
+              });
+            } catch (err) {
+              toast(
+                `${file.name}: ${err instanceof Error ? err.message : 'تعذر قراءة ملف PDF'}`,
+                'error',
+              );
+            }
+          } else {
+            // Browser preview fallback cannot use Android PdfRenderer.
+            const placeholderUrl = renderTextToDataUrl(
+              `File: ${file.name}\nSize: ${(file.size / 1024).toFixed(1)} KB\n\nReal PDF preview & printing run inside the Android APK via native PdfRenderer.`,
+              file.name,
+            );
+            created.push({
+              id,
+              name: file.name,
+              mimeType: 'application/pdf',
+              kind: 'pdf',
+              sizeBytes: file.size,
+              pageCount: 1,
+              createdAt: Date.now(),
+              nativePdfPassthrough: true,
+              pages: [
                 {
                   index: 1,
                   label: 'PDF 1',
                   widthPx: 794,
                   heightPx: 1123,
-                  sourceType: 'synthetic_invoice',
+                  sourceType: 'uploaded_file',
+                  dataUrl: placeholderUrl,
                   originName: file.name,
                   originKind: 'pdf',
                 },
-                {
-                  index: 2,
-                  label: 'PDF 2',
-                  widthPx: 794,
-                  heightPx: 1123,
-                  sourceType: 'synthetic_invoice',
-                  originName: file.name,
-                  originKind: 'pdf',
-                },
-              ]
-            : [
+              ],
+            });
+          }
+        } else {
+          try {
+            const text = await file.text();
+            const dataUrl = renderTextToDataUrl(text, file.name);
+            created.push({
+              id,
+              name: file.name,
+              mimeType: file.type || 'text/plain',
+              kind: 'text',
+              sizeBytes: file.size,
+              pageCount: 1,
+              createdAt: Date.now(),
+              nativePdfPassthrough: false,
+              pages: [
                 {
                   index: 1,
                   label: 'Text',
-                  widthPx: 576,
-                  heightPx: 920,
-                  sourceType: 'synthetic_receipt',
+                  widthPx: 794,
+                  heightPx: 1123,
+                  sourceType: 'uploaded_file',
+                  dataUrl,
                   originName: file.name,
-                  originKind: 'receipt',
+                  originKind: 'text',
                 },
               ],
-        });
-        remaining -= 1;
-        if (remaining === 0) finalize();
+            });
+          } catch {
+            toast(`${file.name}: تعذر قراءة الملف`, 'error');
+          }
+        }
       }
-    });
+
+      if (created.length > 0) {
+        setLibrary((prev) => [...created, ...prev]);
+        setBatch((prev) => [...prev, ...created]);
+        setSettings((prev) => ({ ...prev, pageRange: '' }));
+        toast(t.toastImported(created.length), 'success');
+      }
+    })();
   };
 
   const handleAddFromLibrary = (doc: PrintDocument) => {
@@ -496,6 +526,88 @@ function UniPrintShell() {
     toast(t.toastPresetApplied(preset.name), 'info');
   };
 
+  const startNativeJobStream = (
+    jobId: string,
+    filePath: string,
+    documentFormat: string,
+    printer: PrinterDevice,
+    protocol: PrinterProtocol,
+    jobSettings: PrintSettings,
+    jobName: string,
+    totalPages: number,
+  ) => {
+    spoolFileMapRef.current.set(jobId, {
+      filePath,
+      documentFormat,
+      printer,
+      protocol,
+      settings: jobSettings,
+      jobName,
+    });
+
+    void submitNativePrintJob(
+      {
+        jobId,
+        filePath,
+        protocol,
+        host: printer.host,
+        port: printer.port,
+        resourcePath: printer.resourcePath,
+        documentFormat,
+        jobName,
+        copies: jobSettings.copies,
+        duplex: jobSettings.duplex,
+        colorMode: jobSettings.colorMode,
+        orientation: jobSettings.orientation,
+        bluetoothAddress: printer.bluetoothAddress,
+        usbVendorId: printer.usbVendorId,
+      },
+      (ev) => {
+        setJobs((prev) =>
+          prev.map((j) => {
+            if (j.id !== ev.jobId) return j;
+            const total = ev.bytesTotal > 0 ? ev.bytesTotal : j.bytesTotal;
+            const sent = ev.status === 'completed' ? total : Math.max(0, ev.bytesSent);
+            const ratio = total > 0 ? Math.min(1, sent / total) : 0;
+            const chunkCount = Math.max(1, Math.ceil(total / (64 * 1024)));
+            const chunksSent = ev.status === 'completed' ? chunkCount : Math.floor(ratio * chunkCount);
+            const pagesSent = ev.status === 'completed' ? totalPages : Math.floor(ratio * totalPages);
+            const updated: PrintJob = {
+              ...j,
+              status: ev.status,
+              bytesTotal: total,
+              bytesSent: sent,
+              chunkCount,
+              chunksSent,
+              pagesSent,
+              startedAt: j.startedAt || Date.now(),
+              completedAt: ev.status === 'completed' ? Date.now() : j.completedAt,
+              errorReason: ev.errorReason,
+            };
+            void printDb.saveJob(updated);
+            return updated;
+          }),
+        );
+        if (ev.status === 'completed') {
+          toast(`${jobName}: ${printer.name} ✓`, 'success');
+        } else if (ev.status === 'failed') {
+          toast(`${jobName}: ${ev.errorReason || 'فشل إرسال الطباعة'}`, 'error');
+        }
+      },
+    ).catch((err) => {
+      const msg = err instanceof Error ? err.message : 'فشل إرسال المهمة للطابعة';
+      setJobs((prev) =>
+        prev.map((j) => {
+          if (j.id !== jobId) return j;
+          const failed: PrintJob = { ...j, status: 'failed', errorReason: msg };
+          void printDb.saveJob(failed);
+          return failed;
+        }),
+      );
+      toast(msg, 'error');
+    });
+  };
+
   const handleSendJob = (selectedPages: number[]) => {
     if (!selectedPrinter) return;
     if (batch.length === 0) {
@@ -503,41 +615,157 @@ function UniPrintShell() {
       setTab('documents');
       return;
     }
+
     const pdl = selectedPrinter.overridePdl || selectedPrinter.capabilities.resolvedPdl;
     const protocol = selectedPrinter.overrideProtocol || selectedPrinter.protocol;
-    const isNativePdf = combinedDocument.nativePdfPassthrough && pdl === 'pdf';
-    const est = estimateSpoolPayload(selectedPages.length, settings, isNativePdf);
     const totalSheets = calculateSheetCount(selectedPages.length, settings.nUp, settings.copies);
+    const totalPages = selectedPages.length * settings.copies;
+    const settingsSnapshot = JSON.parse(JSON.stringify(settings)) as PrintSettings;
+    const jobId = `job-${Date.now()}`;
+    const docSnapshot = combinedDocument;
+    const printerSnapshot = selectedPrinter;
 
-    const job: PrintJob = {
-      id: `job-${Date.now()}`,
-      documentId: combinedDocument.id,
-      documentName: combinedDocument.name,
-      documentKind: combinedDocument.kind,
-      printerId: selectedPrinter.id,
-      printerName: selectedPrinter.name,
+    if (!isNativeAndroid()) {
+      const failedJob: PrintJob = {
+        id: jobId,
+        documentId: docSnapshot.id,
+        documentName: docSnapshot.name,
+        documentKind: docSnapshot.kind,
+        printerId: printerSnapshot.id,
+        printerName: printerSnapshot.name,
+        protocol,
+        pdlUsed: pdl,
+        settingsSnapshot,
+        status: 'failed',
+        totalPages,
+        pagesSent: 0,
+        totalSheets,
+        bytesTotal: docSnapshot.sizeBytes,
+        bytesSent: 0,
+        chunkCount: 1,
+        chunksSent: 0,
+        createdAt: Date.now(),
+        errorReason: 'الطباعة الفعلية تعمل داخل تطبيق Android APK فقط.',
+        retryCount: 0,
+      };
+      setJobs((prev) => [failedJob, ...prev]);
+      void printDb.saveJob(failedJob);
+      setTab('queue');
+      toast('الطباعة الفعلية تعمل داخل تطبيق Android APK فقط.', 'error');
+      return;
+    }
+
+    const initialJob: PrintJob = {
+      id: jobId,
+      documentId: docSnapshot.id,
+      documentName: docSnapshot.name,
+      documentKind: docSnapshot.kind,
+      printerId: printerSnapshot.id,
+      printerName: printerSnapshot.name,
       protocol,
       pdlUsed: pdl,
-      settingsSnapshot: JSON.parse(JSON.stringify(settings)) as PrintSettings,
+      settingsSnapshot,
       status: 'queued',
-      totalPages: selectedPages.length * settings.copies,
+      totalPages,
       pagesSent: 0,
       totalSheets,
-      bytesTotal: est.bytesTotal,
+      bytesTotal: Math.max(1, docSnapshot.sizeBytes),
       bytesSent: 0,
-      chunkCount: Math.max(4, Math.min(18, est.chunkCount)),
+      chunkCount: Math.max(1, Math.ceil(Math.max(1, docSnapshot.sizeBytes) / (64 * 1024))),
       chunksSent: 0,
       createdAt: Date.now(),
       retryCount: 0,
     };
 
-    setJobs((prev) => [job, ...prev]);
-    void printDb.saveJob(job);
+    setJobs((prev) => [initialJob, ...prev]);
+    void printDb.saveJob(initialJob);
     setTab('queue');
-    toast(t.toastQueued(job.documentName, selectedPrinter.name), 'success');
+    toast(t.toastQueued(initialJob.documentName, printerSnapshot.name), 'info');
+
+    const adj = settingsSnapshot.adjustments;
+    const isDefaultAdj =
+      adj.brightness === 0 &&
+      adj.contrast === 0 &&
+      adj.sharpness === 0 &&
+      !adj.autoEnhanced &&
+      adj.cropX === 0 &&
+      adj.cropY === 0 &&
+      adj.cropW === 1 &&
+      adj.cropH === 1;
+    const isFullOrder =
+      selectedPages.length === docSnapshot.pageCount &&
+      selectedPages.every((p, i) => p === i + 1);
+    const canPassthroughPdf =
+      docSnapshot.kind === 'pdf' &&
+      Boolean(docSnapshot.nativeFilePath) &&
+      isFullOrder &&
+      settingsSnapshot.nUp === 1 &&
+      settingsSnapshot.rotation === 0 &&
+      !settingsSnapshot.mirror &&
+      settingsSnapshot.colorMode !== 'monochrome' &&
+      isDefaultAdj;
+
+    void (async () => {
+      try {
+        let spoolPath: string;
+        if (canPassthroughPdf && docSnapshot.nativeFilePath) {
+          spoolPath = docSnapshot.nativeFilePath;
+        } else {
+          // Render the exact WYSIWYG sheets shown in LivePreviewCanvas and wrap into a real PDF.
+          const sheetCount = Math.max(1, Math.ceil(selectedPages.length / settingsSnapshot.nUp));
+          const renderedPages: Array<{ dataUrl: string; widthMm: number; heightMm: number }> = [];
+          for (let s = 0; s < sheetCount; s++) {
+            const sheet = await renderSheetToDataUrl(
+              docSnapshot,
+              settingsSnapshot,
+              selectedPages,
+              s,
+              1600,
+            );
+            renderedPages.push(sheet);
+          }
+          const built = await buildNativePdfFromSheets(docSnapshot.name, renderedPages);
+          spoolPath = built.filePath;
+          setJobs((prev) =>
+            prev.map((j) =>
+              j.id === jobId
+                ? {
+                    ...j,
+                    bytesTotal: built.sizeBytes,
+                    chunkCount: Math.max(1, Math.ceil(built.sizeBytes / (64 * 1024))),
+                  }
+                : j,
+            ),
+          );
+        }
+
+        startNativeJobStream(
+          jobId,
+          spoolPath,
+          'application/pdf',
+          printerSnapshot,
+          protocol,
+          settingsSnapshot,
+          docSnapshot.name,
+          totalPages,
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'فشل تجهيز ملف الطباعة';
+        setJobs((prev) =>
+          prev.map((j) => {
+            if (j.id !== jobId) return j;
+            const failed: PrintJob = { ...j, status: 'failed', errorReason: msg };
+            void printDb.saveJob(failed);
+            return failed;
+          }),
+        );
+        toast(msg, 'error');
+      }
+    })();
   };
 
   const handlePauseJob = (jobId: string) => {
+    void pauseNativeJob(jobId).catch(() => {});
     setJobs((prev) =>
       prev.map((j) => {
         if (j.id !== jobId) return j;
@@ -550,6 +778,7 @@ function UniPrintShell() {
   };
 
   const handleResumeJob = (jobId: string) => {
+    void resumeNativeJob(jobId).catch(() => {});
     setJobs((prev) =>
       prev.map((j) => {
         if (j.id !== jobId) return j;
@@ -562,6 +791,7 @@ function UniPrintShell() {
   };
 
   const handleCancelJob = (jobId: string) => {
+    void cancelNativeJob(jobId).catch(() => {});
     setJobs((prev) =>
       prev.map((j) => {
         if (j.id !== jobId) return j;
@@ -574,6 +804,12 @@ function UniPrintShell() {
   };
 
   const handleRetryJob = (jobId: string) => {
+    const saved = spoolFileMapRef.current.get(jobId);
+    if (!saved) {
+      toast('اختر الملف وأعد إرساله للطباعة من جديد.', 'error');
+      return;
+    }
+    const existing = jobs.find((j) => j.id === jobId);
     setJobs((prev) =>
       prev.map((j) => {
         if (j.id !== jobId) return j;
@@ -591,9 +827,20 @@ function UniPrintShell() {
       }),
     );
     toast(t.toastRetried, 'info');
+    startNativeJobStream(
+      jobId,
+      saved.filePath,
+      saved.documentFormat,
+      saved.printer,
+      saved.protocol,
+      saved.settings,
+      saved.jobName,
+      existing?.totalPages || 1,
+    );
   };
 
   const handleDeleteJob = (jobId: string) => {
+    spoolFileMapRef.current.delete(jobId);
     setJobs((prev) => prev.filter((j) => j.id !== jobId));
     void printDb.deleteJob(jobId);
     toast(t.toastRemoved, 'info');

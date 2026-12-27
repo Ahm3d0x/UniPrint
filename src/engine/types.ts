@@ -165,8 +165,16 @@ export interface PrintDocumentPage {
   label: string;
   widthPx: number;
   heightPx: number;
-  sourceType: 'image_url' | 'synthetic_invoice' | 'synthetic_receipt' | 'uploaded_file' | 'blank_page';
+  sourceType:
+    | 'image_url'
+    | 'synthetic_invoice'
+    | 'synthetic_receipt'
+    | 'uploaded_file'
+    | 'native_pdf_page'
+    | 'blank_page';
   dataUrl?: string;
+  nativeFilePath?: string;
+  pdfPageIndex?: number; // 0-based index inside nativeFilePath PDF
   originName?: string;
   originKind?: DocumentKind;
 }
@@ -181,6 +189,7 @@ export interface PrintDocument {
   pages: PrintDocumentPage[];
   createdAt: number;
   nativePdfPassthrough: boolean;
+  nativeFilePath?: string;
   note?: string;
 }
 
